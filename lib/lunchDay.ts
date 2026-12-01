@@ -248,3 +248,20 @@ export function parseOtherVisitName(text: string): OtherVisitName {
   }
   return { ok: true, name };
 }
+
+export type OtherVisitResolved = { ok: true; id: string | null; name: string } | { ok: false; message: string };
+
+/** "다른 매장" 입력을 방문 기록 값으로. 카탈로그에 같은 이름이 있으면 그 매장(id·카탈로그 표기), 없으면 이름만(id null) */
+// 이름이 같은데 id 없이 저장하면 그 매장이 주간 제외(dayExclusionId 는 visited_id)와 랭킹 집계(restaurant_id 키)에서
+// 빠진다 — 목록 버튼을 안 누르고 엔터로 저장해도 같은 답이 나와야 한다. 비교 규칙은 lib/candidates.ts 의 이름 필터와
+// 같다(NFC · 소문자 · 앞뒤 공백 제거). 동명 매장은 카탈로그의 unique 제약이 막으므로 첫 일치가 유일하다.
+export function resolveOtherVisit(
+  text: string,
+  catalog: readonly { id: string; name: string }[],
+): OtherVisitResolved {
+  const parsed = parseOtherVisitName(text);
+  if (!parsed.ok) return parsed;
+  const key = parsed.name.normalize("NFC").toLowerCase();
+  const match = catalog.find((row) => row.name.normalize("NFC").toLowerCase() === key);
+  return match ? { ok: true, id: match.id, name: match.name } : { ok: true, id: null, name: parsed.name };
+}

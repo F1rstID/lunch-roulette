@@ -440,6 +440,7 @@ export default function TodayPage() {
                   next={next}
                   isDefault={isDefault}
                   ranking={todayResult.ranking ?? []}
+                  catalog={catalog}
                   locations={locations}
                   visit={visit}
                   busy={dayBusy}
