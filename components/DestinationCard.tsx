@@ -7,12 +7,19 @@
 // ~Action 콜백 둘로 페이지에 올린다(레포 전역 규칙). 낙관적 업데이트도 없다: 누른 뒤 화면은 lunch_days Realtime 으로만
 // 바뀐다 — 그래야 다른 탭과 같은 순간에 같은 목적지를 본다("모두에게 같이 보여요" 가 그 약속이다).
 // 방문 확인은 13시 제한이 없다 — 식당에 앉은 사람이 그때 누른다. 저장 뒤 요약 한 줄로 접히고 "수정" 이 다시 펼친다.
+// "다른 매장" 은 카탈로그 검색이다 — 룰렛에 안 담은 매장에 간 날이 흔한데(핀 없이 몇 개만 담는 팀) 이름만 저장하면
+// visited_id 가 비어 주간 제외·랭킹이 그 매장을 모른다. 카탈로그에 없는 곳만 이름으로 남긴다(Quick 006).
 // 그 펼침 상태는 "어느 요약을 보고 눌렀나" 로 들고 있어서, 다른 사람의 저장이 도착해 요약이 바뀌면 자동으로 접힌다 —
 // effect 로 상태를 되돌리는 대신 파생으로 끝낸다.
 
-import { useState, type CSSProperties } from "react";
-import { mapHref, parseOtherVisitName, type Destination, type VisitSummary } from "@/lib/lunchDay";
+import { useMemo, useState, type CSSProperties } from "react";
+import { mapHref, resolveOtherVisit, type Destination, type VisitSummary } from "@/lib/lunchDay";
+import { filterRestaurantsByName } from "@/lib/candidates";
+import type { RestaurantRow } from "@/lib/supabase/client";
 import { MENU_NAME_MAX_LEN } from "@/lib/constants";
+
+// "다른 매장" 검색 목록의 상한. 카탈로그 전체를 펼치면 카드가 목록 하나만큼 길어진다 — 이름을 치면 좁혀진다.
+const OTHER_VISIT_MATCHES_MAX = 8;
 
 export type VisitInput = { status: "visited" | "skipped"; id: string | null; name: string | null };
 
@@ -24,6 +31,8 @@ type Props = {
   isDefault: boolean;
   // 방문 확인 버튼 줄의 재료 — 추첨이 정한 순서 그대로.
   ranking: { restaurant_id: string; name: string }[];
+  // "다른 매장" 검색의 재료 — 페이지가 정렬한 카탈로그 전체(핀 먼저 · 이름순). 순위 매장도 들어 있다(검색해서 안 보이면 더 헷갈린다).
+  catalog: RestaurantRow[];
   // id → 카탈로그 위치. 지도 버튼이 링크면 그 링크, 아니면 이름 검색으로 간다.
   locations: ReadonlyMap<string, string | null>;
   visit: VisitSummary;
@@ -39,6 +48,7 @@ export function DestinationCard({
   next,
   isDefault,
   ranking,
+  catalog,
   locations,
   visit,
   busy,
@@ -54,18 +64,29 @@ export function DestinationCard({
   const [otherText, setOtherText] = useState("");
   const [otherError, setOtherError] = useState<string | null>(null);
 
-  async function submitOther() {
-    const parsed = parseOtherVisitName(otherText);
-    if (!parsed.ok) {
-      setOtherError(parsed.message);
-      return;
-    }
-    setOtherError(null);
+  // 입력으로 좁힌 카탈로그. 빈 입력이면 앞의 몇 개(핀 먼저)라 "뭘 칠 수 있나" 가 보인다.
+  const matches = useMemo(
+    () => filterRestaurantsByName(catalog, otherText).slice(0, OTHER_VISIT_MATCHES_MAX),
+    [catalog, otherText],
+  );
+
+  async function saveOther(id: string | null, name: string) {
     // 실패하면 입력을 그대로 둔다 — 실패 문장은 페이지 배너가 띄우고, 다시 치게 만들면 같은 값을 두 번 입력한다.
-    const ok = await onSetVisitAction({ status: "visited", id: null, name: parsed.name });
+    const ok = await onSetVisitAction({ status: "visited", id, name });
     if (!ok) return;
     setOtherOpen(false);
     setOtherText("");
+  }
+
+  async function submitOther() {
+    // 엔터로 저장해도 카탈로그와 같은 이름이면 그 매장 id 다 — 목록 버튼과 같은 답(resolveOtherVisit).
+    const resolved = resolveOtherVisit(otherText, catalog);
+    if (!resolved.ok) {
+      setOtherError(resolved.message);
+      return;
+    }
+    setOtherError(null);
+    await saveOther(resolved.id, resolved.name);
   }
 
   const mapTarget = mapHref(destination.name, locations.get(destination.id ?? "") ?? null);
@@ -174,10 +195,13 @@ export function DestinationCard({
                     거부는 parseOtherVisitName 이 한다. */}
                 <input
                   type="text"
-                  aria-label="다른 매장 이름"
-                  placeholder={`매장 이름 (${MENU_NAME_MAX_LEN}자까지)`}
+                  aria-label="매장 이름으로 찾기 또는 입력"
+                  placeholder={`매장 이름으로 찾기 · 없으면 그대로 저장 (${MENU_NAME_MAX_LEN}자까지)`}
                   value={otherText}
-                  onChange={(e) => setOtherText(e.target.value)}
+                  onChange={(e) => {
+                    setOtherText(e.target.value);
+                    setOtherError(null);
+                  }}
                   className="l-input"
                   style={s.otherInput}
                   autoFocus
@@ -190,6 +214,29 @@ export function DestinationCard({
                     {otherError}
                   </div>
                 )}
+                {/* 카탈로그 매장은 버튼으로 — 누르면 id 가 함께 저장돼 주간 제외·랭킹이 그 매장을 안다. */}
+                {matches.length > 0 && (
+                  <ul style={s.pickList} aria-label="카탈로그에서 고르기">
+                    {matches.map((row) => (
+                      <li key={row.id}>
+                        <button
+                          type="button"
+                          className="l-tap"
+                          disabled={busy}
+                          onClick={() => void saveOther(row.id, row.name)}
+                          style={{ ...s.pickButton, opacity: busy ? 0.5 : 1 }}
+                        >
+                          {row.name}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div style={s.otherHint}>
+                  {matches.length > 0
+                    ? "매장을 누르면 그 매장으로 기록돼요 · 목록에 없으면 이름을 적고 저장"
+                    : "카탈로그에 없는 이름이에요 — 저장을 누르면 이 이름으로 기록돼요"}
+                </div>
               </form>
             )}
           </>
@@ -280,6 +327,20 @@ const s = {
     minWidth: 0,
   },
   otherError: { flexBasis: "100%", fontSize: 12.5, color: "var(--red)" },
+  pickList: { flexBasis: "100%", listStyle: "none", margin: 0, padding: 0, display: "flex", flexWrap: "wrap", gap: 6 },
+  pickButton: {
+    appearance: "none",
+    border: "1px solid var(--line)",
+    borderRadius: 9,
+    background: "var(--panel)",
+    color: "var(--ink)",
+    fontSize: 12.5,
+    fontWeight: 600,
+    padding: "6px 10px",
+    cursor: "pointer",
+    maxWidth: "100%",
+  },
+  otherHint: { flexBasis: "100%", fontSize: 11.5, color: "var(--muted)" },
   summaryLine: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: "2px 10px" },
   summaryText: { fontSize: 13.5, color: "var(--ink-soft)" },
   linkButton: {

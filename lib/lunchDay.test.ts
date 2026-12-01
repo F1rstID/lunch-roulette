@@ -16,6 +16,7 @@ import {
   mapHref,
   nextDestination,
   parseOtherVisitName,
+  resolveOtherVisit,
   visitSummary,
   weeklyExclusionMap,
   wheelPool,
@@ -470,6 +471,31 @@ describe("VISIT-01 — parseOtherVisitName: 카탈로그 밖 매장 이름은 �
   it("이모지처럼 두 코드 유닛인 글자도 한 글자로 센다 (#48)", () => {
     expect(parseOtherVisitName("😀".repeat(24)).ok).toBe(true);
     expect(parseOtherVisitName("😀".repeat(25)).ok).toBe(false);
+  });
+});
+
+describe("VISIT-02 — resolveOtherVisit: 카탈로그에 같은 이름이 있으면 그 매장 id 로 저장한다 (Quick 006)", () => {
+  const CATALOG = [
+    { id: "r4", name: "공리" },
+    { id: "r9", name: "Café Mimi" },
+  ];
+
+  it("카탈로그와 같은 이름은 그 매장 id 와 카탈로그 표기로 (#60)", () => {
+    expect(resolveOtherVisit("공리", CATALOG)).toEqual({ ok: true, id: "r4", name: "공리" });
+  });
+
+  it("앞뒤 공백·대소문자·조합형 차이는 같은 이름으로 본다 — 검색 필터와 같은 규칙 (#61)", () => {
+    expect(resolveOtherVisit("  café mimi ", CATALOG)).toEqual({ ok: true, id: "r9", name: "Café Mimi" });
+    expect(resolveOtherVisit("공리".normalize("NFD"), CATALOG)).toEqual({ ok: true, id: "r4", name: "공리" });
+  });
+
+  it("카탈로그에 없는 이름은 id null 로 이름만 — 지금까지의 '다른 매장' 과 같다 (#62)", () => {
+    expect(resolveOtherVisit("편의점", CATALOG)).toEqual({ ok: true, id: null, name: "편의점" });
+  });
+
+  it("입력 검증은 parseOtherVisitName 그대로 — 빈 입력·25자는 실패 (#63)", () => {
+    expect(resolveOtherVisit("   ", CATALOG).ok).toBe(false);
+    expect(resolveOtherVisit("가".repeat(25), CATALOG).ok).toBe(false);
   });
 });
 
